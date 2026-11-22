@@ -7,10 +7,9 @@
 export const STACK_TRANSITION_DURATION_MS = 350;
 
 /**
- * 스와이프 백·push·pop이 공유하는 질량 1의 스프링 (임계 감쇠: DAMPING = 2√STIFFNESS)
+ * push·pop 곡선을 만드는 질량 1의 스프링 (임계 감쇠: DAMPING = 2√STIFFNESS)
  *
- * 스와이프는 손을 뗀 속도에서, push·pop은 정지 상태에서 같은 스프링으로 움직여
- * 두 동작의 감속 모양과 마무리 시간이 같아집니다.
+ * 스와이프 백은 손을 뗀 뒤 같은 CSS transition을 써서 감속 모양과 마무리 시간이 같아집니다.
  * 고유 진동수 24rad/s에서 정지 출발 시 350ms 시점 잔여 거리는 화면 너비의 0.2%입니다.
  */
 export const SPRING_STIFFNESS = 576;

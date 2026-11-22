@@ -1,22 +1,12 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import {
-  PARALLAX_OFFSET_RATIO,
-  SPRING_DAMPING,
-  SPRING_STIFFNESS,
-} from '../constants/stack-transition.constant.js';
+import { PARALLAX_OFFSET_RATIO, STACK_TRANSITION_DURATION_MS } from '../constants/stack-transition.constant.js';
 import { useNavLockStore } from '../stores/nav-lock.state.js';
 
 /**
- * 스프링 물리 엔진 시간 간격 (ms, 고정 시간 스텝용)
- * 강성·감쇠·질량은 push·pop 곡선과 공유하므로 상수 파일이 소유합니다.
+ * 손을 뗀 뒤 전환이 끝났다고 보는 시간 (ms)
+ * transitionend가 오지 않는 경우(이미 목표 위치, 화면 detach 등)에도 결과를 전달하기 위한 fallback입니다.
  */
-const DT = 1000 / 120;
-
-/**
- * 커밋된 스와이프를 끝낸 것으로 보는 잔여 거리 (px)
- * 임계 감쇠라 넘치지 않으므로, 끝에 걸친 몇 px의 꼬리를 기다리지 않고 바로 pop합니다.
- */
-const COMMIT_SETTLE_PX = 2;
+const SETTLE_FALLBACK_MS = STACK_TRANSITION_DURATION_MS + 100;
 
 /**
  * 스와이프 제스처 판단 임계값
@@ -25,11 +15,6 @@ const VELOCITY_THRESHOLD = 200; // 플릭으로 인정할 최소 속도 (px/s)
 const MIN_FLICK_DISPLACEMENT = 5; // 플릭으로 인정할 최소 이동 거리 (px)
 const DRAG_THRESHOLD_RATIO = 0.35; // 드래그로 인정할 최소 비율 (화면 너비 대비)
 const STALE_VELOCITY_MS = 80; // 마지막 이동 후 이 시간이 지나 릴리즈하면 플릭으로 보지 않음
-
-/**
- * 스와이프 취소 시 뒷 페이지 복구 애니메이션 시간 (ms)
- */
-const BG_RESTORE_MS = 300;
 
 type UseSpringSwipeBackArgs = {
   paperRef: RefObject<HTMLDivElement>;
@@ -58,7 +43,11 @@ export function getBackgroundPaper($screen: Element | null): HTMLElement | null 
 type SwipeCallbacks = Pick<UseSpringSwipeBackArgs, 'onSwipeStart' | 'onSwipeEnd' | 'onTransitionEnd'>;
 
 /**
- * 스프링 물리 엔진 기반 스와이프 백 훅
+ * 스와이프 백 훅
+ *
+ * 드래그 중에는 손가락을 그대로 따라가고, 손을 떼면 버튼 pop과 같은 CSS transition(화면이 넣어 둔 전환 설정)으로
+ * 끝까지 가거나 원위치로 돌아갑니다. 손을 뗀 뒤를 JS(rAF)로 그리지 않으므로 WebView가 rAF를 30fps로 낮춰도
+ * pop처럼 컴포지터에서 매끄럽게 움직입니다.
  *
  * 네비게이션 락과의 관계 (스와이프 = 버튼 pop 요구사항의 핵심):
  * - 제스처 시작 시 락이 잡혀 있으면 제스처 자체를 시작하지 않습니다.
@@ -116,19 +105,12 @@ export function useSpringSwipeBack({
     let lastTouchX: number | null = null;
     let lastTouchTime: number | null = null;
 
-    // 물리 시뮬레이션 상태
-    let velocity = 0; // 현재 속도 (px/s)
-    let currX = 0; // 현재 위치 (px)
-    let prevX = 0; // 이전 프레임 위치 (px, 보간용)
-    let targetX = 0; // 목표 위치 (px)
+    let velocity = 0; // 손가락 속도 (px/s, 플릭 판정용)
     let isSwiped = false; // 스와이프 완료 여부
 
-    // 애니메이션 상태
-    let animationId: number | null = null;
-    let cleanupTimeoutId: ReturnType<typeof setTimeout> | null = null;
-    let lastTimeStamp: number | null = null;
-    let accumulatedTime = 0; // 누적 시간 (고정 시간 스텝 시뮬레이션용)
-    let rafLock = false; // requestAnimationFrame 중복 호출 방지 플래그
+    // 손을 뗀 뒤 전환 대기 상태 (null이면 대기 중 아님)
+    let settleTimeoutId: ReturnType<typeof setTimeout> | null = null;
+    let onSettleEnd: ((e: TransitionEvent) => void) | null = null;
 
     // 스와이프 시작(onSwipeStart 발화)부터 onTransitionEnd 전달까지 true.
     // 훅이 도중에 내려가도 cleanup에서 결과를 반드시 전달하기 위한 플래그.
@@ -159,16 +141,12 @@ export function useSpringSwipeBack({
     };
 
     /**
-     * 현재 상태를 화면에 렌더링
-     *
-     * @param alpha - 프레임 간 보간 계수 (0~1)
+     * 드래그 위치를 화면에 그린다
      */
-    const render = (alpha: number) => {
+    const render = (renderX: number) => {
       // 폭이 0이면(전이 중 detach 등) NaN transform을 만들지 않도록 스킵
       if (!paperWidth) return;
 
-      // 취소 스프링이 0을 지나쳐 음수로 overshoot하지 않도록 클램프
-      const renderX = Math.max(0, prevX + (currX - prevX) * alpha);
       const ratio = renderX / paperWidth;
 
       // Top Card (메인 콘텐츠 영역) 위치 업데이트
@@ -192,91 +170,42 @@ export function useSpringSwipeBack({
       }
     };
 
-    /**
-     * 스프링 물리 시뮬레이션 한 스텝 업데이트
-     * Hooke's Law와 감쇠를 적용하여 자연스러운 애니메이션 생성
-     */
-    const update = () => {
-      prevX = currX;
-
-      // 스프링 힘 계산 (Hooke's Law: F = -kx)
-      const displacement = currX - targetX;
-      const springForce = -SPRING_STIFFNESS * displacement;
-
-      // 감쇠 힘 계산 (F = -cv)
-      const dampingForce = -SPRING_DAMPING * velocity;
-
-      // 가속도 계산 (질량 1: a = F)
-      const acceleration = springForce + dampingForce;
-
-      // 속도와 위치 업데이트
-      velocity += acceleration * (DT / 1000);
-      currX += velocity * (DT / 1000);
+    const stopSettling = () => {
+      if (settleTimeoutId !== null) clearTimeout(settleTimeoutId);
+      if (onSettleEnd) $paper.removeEventListener('transitionend', onSettleEnd);
+      settleTimeoutId = null;
+      onSettleEnd = null;
     };
 
     /**
-     * 애니메이션 루프
-     * 고정 시간 스텝 시뮬레이션을 사용하여 프레임레이트와 무관하게 일관된 물리 시뮬레이션 보장
+     * 손을 뗀 뒤 버튼 pop과 같은 전환으로 끝 위치까지 보낸다
+     * 커밋이면 앞 페이지는 화면 밖, dim은 0, 뒷 페이지는 제자리로. 취소면 셋 다 평상시 값으로.
+     * 전환 설정을 먼저 되돌리고 같은 프레임에 목표 값을 넣어, 브라우저가 그 전환으로 움직이게 한다.
      */
-    const animate = (timeStamp: number) => {
-      if (animationId === null) return;
-
-      // 첫 프레임은 한 스텝만 진행한다. (여러 스텝을 한 번에 진행하면 손 뗀 직후 화면이 튄다)
-      if (!lastTimeStamp) lastTimeStamp = timeStamp - DT;
-
-      // 경과 시간 계산 및 누적
-      const timeElapsed = Math.min(timeStamp - lastTimeStamp, 64);
-      lastTimeStamp = timeStamp;
-      accumulatedTime += timeElapsed;
-
-      // 고정 시간 스텝으로 물리 시뮬레이션 업데이트
-      while (accumulatedTime >= DT) {
-        update();
-        accumulatedTime -= DT;
+    const settle = () => {
+      const swiped = isSwiped;
+      $paper.style.transition = paperTransition;
+      $paper.style.transform = swiped ? 'translate3d(100%, 0, 0)' : '';
+      if ($dim) {
+        $dim.style.transition = dimTransition;
+        $dim.style.opacity = swiped ? '0' : '';
+      }
+      if (bgPaper) {
+        bgPaper.style.transition = bgTransition;
+        bgPaper.style.transform = swiped ? '' : bgTransform;
       }
 
-      // 남은 시간에 대한 보간 계수 계산
-      const alpha = accumulatedTime / DT;
-      render(alpha);
-
-      // 목표 위치에 도달하고 속도가 충분히 낮으면 애니메이션 종료
-      const settled = isSwiped
-        ? targetX - currX < COMMIT_SETTLE_PX
-        : Math.abs(targetX - currX) < 1 && Math.abs(velocity) < 10;
-      if (settled) {
-        currX = prevX = targetX;
-        render(1);
-        finishAnimation();
-      } else {
-        animationId = requestAnimationFrame(animate);
-      }
-    };
-
-    /**
-     * 애니메이션 완료 처리
-     * 스와이프 성공 시 뒷 페이지를 고정하고 콜백 호출, 취소 시 복구 처리 실행
-     */
-    const finishAnimation = () => {
-      if (animationId !== null) {
-        cancelAnimationFrame(animationId);
-        animationId = null;
-      }
-
-      if (isSwiped) {
-        /**
-         * 스와이프 성공 시
-         * 뒷 페이지를 0 위치로 고정하고 콜백 호출 (AppScreen에서 pop 수행)
-         */
-        if (bgPaper) {
-          bgPaper.style.transform = '';
-          bgPaper.style.transition = bgTransition;
-        }
-
+      const finish = () => {
+        stopSettling();
         inFlight = false;
-        Promise.resolve().then(() => callbacksRef.current.onTransitionEnd?.({ swiped: true }));
-      } else {
-        cleanStyles();
-      }
+        if (swiped) Promise.resolve().then(() => callbacksRef.current.onTransitionEnd?.({ swiped: true }));
+        else callbacksRef.current.onTransitionEnd?.({ swiped: false });
+      };
+      onSettleEnd = e => {
+        if (e.target === $paper && e.propertyName === 'transform') finish();
+      };
+      $paper.addEventListener('transitionend', onSettleEnd);
+      settleTimeoutId = setTimeout(finish, SETTLE_FALLBACK_MS);
     };
 
     const resetDim = () => {
@@ -286,26 +215,17 @@ export function useSpringSwipeBack({
     };
 
     /**
-     * 인라인 스타일 정리 및 복구 처리 (스와이프 취소/무효 시)
-     *
-     * 입력 잠금이 필요 이상으로 유지되지 않도록 onTransitionEnd는 즉시 호출하고,
-     * 뒷 페이지 복구 애니메이션의 스타일 정리만 지연 실행합니다.
+     * 인라인 스타일 정리 (이동량 없는 무효 제스처)
+     * 입력 잠금이 필요 이상으로 유지되지 않도록 전환을 기다리지 않고 바로 결과를 전달합니다.
      */
     const cleanStyles = () => {
+      stopSettling();
       $paper.style.transform = '';
       $paper.style.transition = paperTransition;
       resetDim();
-
-      const $bg = bgPaper;
-      if ($bg) {
-        // Back Card 복구: 평상시 패럴랙스 위치로 복구 애니메이션 실행
-        $bg.style.transition = `transform ${BG_RESTORE_MS}ms ease-out`;
-        $bg.style.transform = bgTransform;
-
-        if (cleanupTimeoutId) clearTimeout(cleanupTimeoutId);
-        cleanupTimeoutId = setTimeout(() => {
-          $bg.style.transition = bgTransition;
-        }, BG_RESTORE_MS);
+      if (bgPaper) {
+        bgPaper.style.transition = bgTransition;
+        bgPaper.style.transform = bgTransform;
       }
 
       inFlight = false;
@@ -316,8 +236,8 @@ export function useSpringSwipeBack({
      * 터치 시작 이벤트 핸들러
      */
     const onTouchStart = (e: TouchEvent) => {
-      // 커밋된 스와이프의 스프링이 진행 중이면 새 터치가 pop을 취소시키지 않도록 무시
-      if (animationId !== null && isSwiped) return;
+      // 커밋된 스와이프가 끝 위치로 가는 중이면 새 터치가 pop을 취소시키지 않도록 무시
+      if (settleTimeoutId !== null && isSwiped) return;
 
       // 이미 제스처가 진행 중이면 추가 손가락 무시
       if (activeTouchId !== null) return;
@@ -326,19 +246,8 @@ export function useSpringSwipeBack({
       // — 버튼 pop과 동일한 가드
       if (useNavLockStore.getState().locked) return;
 
-      // 진행 중인 취소 스프링은 새 제스처가 이어받음
-      if (animationId !== null) {
-        cancelAnimationFrame(animationId);
-        animationId = null;
-      }
-
-      // 이전 취소 스와이프의 뒷 페이지 복구 타이머는 새 제스처를 덮지 않도록 해제하고,
-      // 복구용 전환 설정을 새 제스처가 평상시 값으로 저장하지 않도록 지금 되돌린다
-      if (cleanupTimeoutId) {
-        clearTimeout(cleanupTimeoutId);
-        cleanupTimeoutId = null;
-        if (bgPaper) bgPaper.style.transition = bgTransition;
-      }
+      // 원위치로 돌아가는 중인 취소 전환은 새 제스처가 이어받음
+      stopSettling();
 
       const touch = e.changedTouches[0];
       activeTouchId = touch.identifier;
@@ -347,15 +256,12 @@ export function useSpringSwipeBack({
       lastTouchX = startX;
       lastTouchTime = Date.now();
 
-      // 물리 시뮬레이션 상태 초기화
       velocity = 0;
-      currX = 0;
-      prevX = 0;
       isSwiped = false;
       isHorizontalSwipe = null;
 
       bgPaper = getBackgroundPaper($paper.closest('[data-stackflow-component-name="AppScreen"]'));
-      // 취소 스프링을 이어받은 제스처는 이미 덮어쓴 값을 다시 저장하지 않는다
+      // 취소 전환을 이어받은 제스처는 이미 덮어쓴 값을 다시 저장하지 않는다
       if (bgPaper && !inFlight) {
         bgTransform = bgPaper.style.transform;
         bgTransition = bgPaper.style.transition;
@@ -400,32 +306,21 @@ export function useSpringSwipeBack({
       lastTouchX = touchX;
       lastTouchTime = currTime;
 
-      // 시작점 왼쪽으로는 끌리지 않도록 클램프
-      const clampedDx = Math.max(0, touchX - startX);
-      currX = clampedDx;
-      prevX = clampedDx;
-
-      // requestAnimationFrame을 통한 부드러운 렌더링 (중복 호출 방지)
-      if (!rafLock) {
-        rafLock = true;
-        requestAnimationFrame(() => {
-          render(1);
-          rafLock = false;
-        });
-      }
-
+      // 시작점 왼쪽으로는 끌리지 않도록 클램프. rAF를 기다리지 않고 바로 써서 손가락과의 지연을 줄인다
+      // (WebView가 rAF를 낮추면 한 프레임 대기가 33ms가 된다. 같은 프레임의 여러 쓰기는 브라우저가 합친다)
+      render(Math.max(0, touchX - startX));
     };
 
     /**
      * 터치 종료 이벤트 핸들러
-     * 속도와 드래그 거리를 기반으로 스와이프 성공 여부 판단 후 스프링 애니메이션 시작
+     * 속도와 드래그 거리를 기반으로 스와이프 성공 여부 판단 후 pop과 같은 전환으로 마무리
      */
     const onTouchEnd = (e: TouchEvent) => {
       const touch = getActiveTouch(e.changedTouches);
       if (!touch) return; // 다른 손가락의 종료는 무시
 
       // 수평 스와이프로 판정된 적 없으면 정리만 하고 종료
-      // (취소 스프링을 이어받은 탭이었다면 cleanStyles로 원위치 복구)
+      // (취소 전환을 이어받은 탭이었다면 cleanStyles로 원위치 복구)
       if (isHorizontalSwipe !== true || startX === null || lastTouchX === null) {
         resetTouchState();
         if (inFlight) cleanStyles();
@@ -451,18 +346,13 @@ export function useSpringSwipeBack({
       callbacksRef.current.onSwipeEnd?.({ swiped: isSwiped });
       resetTouchState();
 
-      // 이동량이 없는 무효 제스처는 스프링 없이 즉시 정리 (입력 잠금 최소화)
+      // 이동량이 없는 무효 제스처는 전환 없이 즉시 정리 (입력 잠금 최소화)
       if (!isSwiped && displacement <= 0) {
         cleanStyles();
         return;
       }
 
-      targetX = isSwiped ? paperWidth : 0; // 성공 시 화면 밖으로, 실패 시 원위치
-
-      // 스프링 애니메이션 시작
-      lastTimeStamp = null;
-      accumulatedTime = 0;
-      animationId = requestAnimationFrame(animate);
+      settle();
     };
 
     /**
@@ -483,12 +373,8 @@ export function useSpringSwipeBack({
 
       callbacksRef.current.onSwipeEnd?.({ swiped: false });
 
-      velocity = 0;
       isSwiped = false;
-      targetX = 0;
-      lastTimeStamp = null;
-      accumulatedTime = 0;
-      animationId = requestAnimationFrame(animate);
+      settle();
     };
 
     // 터치 이벤트 리스너 등록 (passive: true로 스크롤 성능 최적화)
@@ -504,11 +390,10 @@ export function useSpringSwipeBack({
       $edge.removeEventListener('touchend', onTouchEnd);
       $edge.removeEventListener('touchcancel', onTouchCancel);
 
-      if (animationId !== null) cancelAnimationFrame(animationId);
-      if (cleanupTimeoutId) clearTimeout(cleanupTimeoutId);
+      stopSettling();
 
       /**
-       * 스와이프/스프링 도중 훅이 내려가는 경우:
+       * 스와이프/마무리 전환 도중 훅이 내려가는 경우:
        * 인라인 스타일을 정리하고 보류 중인 결과를 반드시 전달합니다.
        * (커밋된 스와이프의 pop 유실·터치 차단 오버레이 잔존 방지.
        *  pop 실행 여부는 StackScreen이 락 토큰 소유를 확인해 결정합니다.)

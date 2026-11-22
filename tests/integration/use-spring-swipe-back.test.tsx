@@ -210,4 +210,60 @@ describe('useSpringSwipeBack × nav lock', () => {
     expect(background.style.transform).toBe('');
     expect(background.style.transition).toBe(PAPER_TRANSITION);
   });
+
+  it('손을 떼면 버튼 pop과 같은 전환으로 화면 밖까지 가고, 그 전환이 끝나야 결과를 전달한다', async () => {
+    swipeRight();
+    act(() => {
+      edge.dispatchEvent(touchEvent('touchend', [{ identifier: 1, clientX: 200, clientY: 300 }]));
+    });
+
+    const paper = container.querySelector<HTMLElement>('[data-testid="paper"]')!;
+    const dim = container.querySelector<HTMLElement>('[data-testid="dim"]')!;
+    expect(paper.style.transition).toBe(PAPER_TRANSITION);
+    expect(paper.style.transform).toBe('translate3d(100%, 0, 0)');
+    expect(dim.style.transition).toBe(DIM_TRANSITION);
+    expect(dim.style.opacity).toBe('0');
+    expect(callbacks.onTransitionEnd).not.toHaveBeenCalled();
+
+    // 자식 요소의 전환 종료는 무시한다
+    act(() => {
+      const childEnd = new Event('transitionend');
+      Object.assign(childEnd, { propertyName: 'transform' });
+      dim.dispatchEvent(childEnd);
+    });
+    await act(() => Promise.resolve());
+    expect(callbacks.onTransitionEnd).not.toHaveBeenCalled();
+
+    act(() => {
+      const end = new Event('transitionend');
+      Object.assign(end, { propertyName: 'transform' });
+      paper.dispatchEvent(end);
+    });
+    await act(() => Promise.resolve());
+    expect(callbacks.onTransitionEnd).toHaveBeenCalledTimes(1);
+    expect(callbacks.onTransitionEnd).toHaveBeenCalledWith({ swiped: true });
+  });
+
+  it('조금만 끌다 떼면 버튼 pop과 같은 전환으로 원위치에 돌아간다', async () => {
+    act(() => {
+      edge.dispatchEvent(touchEvent('touchstart', [{ identifier: 1, clientX: 5, clientY: 300 }]));
+      edge.dispatchEvent(touchEvent('touchmove', [{ identifier: 1, clientX: 30, clientY: 300 }]));
+      edge.dispatchEvent(touchEvent('touchmove', [{ identifier: 1, clientX: 60, clientY: 300 }]));
+    });
+    // 멈췄다 떼서 플릭이 아닌 짧은 드래그로 판정되게 한다
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 100)));
+    act(() => {
+      edge.dispatchEvent(touchEvent('touchend', [{ identifier: 1, clientX: 60, clientY: 300 }]));
+    });
+
+    const paper = container.querySelector<HTMLElement>('[data-testid="paper"]')!;
+    const background = container.querySelector<HTMLElement>('[data-testid="background"]')!;
+    expect(callbacks.onSwipeEnd).toHaveBeenCalledWith({ swiped: false });
+    expect(paper.style.transition).toBe(PAPER_TRANSITION);
+    expect(paper.style.transform).toBe('');
+    expect(background.style.transition).toBe(PAPER_TRANSITION);
+    expect(background.style.transform).toBe(BACKGROUND_OFFSET);
+    await waitFor(() => (callbacks.onTransitionEnd as jest.Mock).mock.calls.length > 0);
+    expect(callbacks.onTransitionEnd).toHaveBeenCalledWith({ swiped: false });
+  });
 });

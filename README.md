@@ -1,6 +1,6 @@
 # @happydoran/stackflow-kit
 
-React 애플리케이션에서 StackFlow 네비게이션을 안전하게 조립하기 위한 runtime-agnostic 패키지입니다. 같은 프레임의 중복 action을 막는 navigation lock, 타입이 지정된 `push`/`replace`, 스프링 swipe-back, 화면 lifecycle과 runtime adapter 계약을 제공합니다.
+React 애플리케이션에서 StackFlow 네비게이션을 안전하게 조립하기 위한 runtime-agnostic 패키지입니다. 같은 프레임의 중복 action을 막는 navigation lock, 타입이 지정된 `push`/`replace`, swipe-back, 화면 lifecycle과 runtime adapter 계약을 제공합니다.
 
 현재 `0.x` 단계이며 npm 최초 공개 배포 전입니다. 공개 API의 호환성 정책은 아래 “버전 정책”을 따릅니다.
 
@@ -26,7 +26,7 @@ import '@happydoran/stackflow-kit/styles.css';
 
 ### 전환 동작
 
-push·pop과 swipe-back은 같은 임계 감쇠 스프링으로 움직입니다. swipe-back은 손을 뗀 속도에서, push·pop은 정지 상태에서 출발합니다.
+push·pop은 임계 감쇠 스프링 곡선의 CSS transition으로 움직입니다. swipe-back은 드래그 중에는 손가락을 그대로 따라가고, 손을 떼면 버튼 pop과 같은 transition으로 끝까지 가거나 원위치로 돌아갑니다. 손을 뗀 뒤를 JS(rAF)로 그리지 않으므로 저전력 모드처럼 WebView가 rAF를 30fps로 낮춰도 마무리는 컴포지터에서 매끄럽게 움직입니다.
 
 - push·pop 곡선은 `styles.css`의 CSS `linear()` 값(`--stackflow-kit-easing`)입니다. `linear()`를 지원하지 않는 브라우저(iOS 17.2 미만 등)나 `styles.css`를 가져오지 않은 경우에는 같은 스프링에 맞춘 `cubic-bezier` 근사를 씁니다.
 - 아래 화면은 너비의 `PARALLAX_OFFSET_RATIO`(30%)만큼 밀리고, 위 화면의 dim이 10% 어둡게 덮습니다. 아래 화면 위치는 `StackScreen`이 위 화면의 전이와 같은 커밋에서 바꿉니다.
