@@ -34,7 +34,7 @@ push·pop은 임계 감쇠 스프링 곡선의 CSS transition으로 움직입니
 
 ## Activity 타입과 안전한 네비게이션
 
-패키지는 별도 provider를 추가하지 않습니다. 소비 애플리케이션이 기존 StackFlow `stackflow()` 설정을 소유하고, module augmentation으로 Activity별 params를 등록합니다.
+소비 애플리케이션이 기존 StackFlow `stackflow()` 설정을 소유하고, module augmentation으로 Activity별 params를 등록합니다. 화면 전환 방식은 아래 “Runtime과 화면 전환”의 `StackflowRuntimeProvider`가 정합니다.
 
 ```tsx
 'use client';
@@ -73,7 +73,9 @@ function OpenDetailButton() {
 }
 ```
 
-`push`, `replace`, `replaceTab`, `pop`은 공통 lock을 경유합니다. 화면 코드에서 `@stackflow/react`의 `useActions()`를 직접 호출하면 이 보호를 우회하므로, 사용자 action에는 `useStackNavigation()`을 사용합니다.
+`push`, `replace`, `replaceTab`, `pop`, `popTo`는 공통 lock을 경유합니다. 화면 코드에서 `@stackflow/react`의 `useActions()`를 직접 호출하면 이 보호를 우회하므로, 사용자 action에는 `useStackNavigation()`을 사용합니다.
+
+`popTo(activityName, params?, options?)`는 스택 아래의 `activityName`까지 한 번의 pop으로 닫고, 맨 위 화면만 pop 전환을 그립니다. 같은 이름이 여러 번 있으면 가장 위의 것까지 닫습니다. 스택에 없으면(딥링크·새로고침으로 루트가 된 화면) `replaceTab(activityName, params)`으로 대체합니다. params는 이 대체 경로에만 쓰입니다. 대상이 이미 맨 위이거나 전환·lock 중이면 무시합니다.
 
 ## StackScreen 조립
 
@@ -102,24 +104,43 @@ export function DetailActivity() {
 }
 ```
 
-## Runtime adapter
+## Runtime과 화면 전환
 
-`runtimeAdapter`를 주입하지 않으면 일반 브라우저처럼 동작합니다. WebView나 다른 host runtime에서는 back event와 현재 stack 상태를 연결하는 adapter를 주입합니다.
+같은 서비스가 앱(WebView)과 일반 브라우저(데스크톱·모바일 Safari·Chrome·인앱 브라우저)에서 모두 열릴 때, 화면 전환 규칙은 이 패키지가 정합니다. 소비자는 “host runtime 안인가”만 판별해 `StackflowRuntimeProvider`에 넘깁니다. 패키지는 `window.ReactNativeWebView` 같은 runtime을 직접 판별하지 않습니다.
+
+| `adapter`                   | 동작                                                                                                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| host runtime adapter (앱)   | StackFlow 전환: 슬라이드·dim·swipe-back, host back event와 stack 상태 연동                                                             |
+| `null` (일반 브라우저)      | 링크처럼 즉시 전환: 전환·dim·swipe-back 없음, `push`·`replace`·`pop`·`popTo`를 `animate: false`로 보내고 브라우저 뒤로·앞으로도 즉시 반영 |
+| Provider 없음               | 0.3.1까지와 같은 StackFlow 전환. `StackScreen`의 `runtimeAdapter` prop만 runtime 연동에 쓴다                                           |
+
+일반 브라우저의 뒤로 버튼과 모바일 가장자리 스와이프는 막을 수 없고 브라우저가 자체 전환을 그립니다. 앱식 슬라이드·swipe-back을 겹치면 두 번 움직이거나 제스처가 충돌하므로 끕니다.
 
 ```tsx
-import { StackScreen, type StackflowRuntimeAdapter } from '@happydoran/stackflow-kit';
+'use client';
 
-const runtimeAdapter: StackflowRuntimeAdapter = {
+import { StackflowRuntimeProvider, type StackflowRuntimeAdapter } from '@happydoran/stackflow-kit';
+
+const hostRuntimeAdapter: StackflowRuntimeAdapter = {
   publishStackState: ({ canGoBack }) => hostBridge.send({ canGoBack }),
   subscribeBackPress: (handler) => hostBridge.subscribe('back', handler),
 };
 
-export function HostedActivity() {
-  return <StackScreen runtimeAdapter={runtimeAdapter}>콘텐츠</StackScreen>;
+export function StackRoot() {
+  // 서버 렌더와 hydration 첫 렌더가 같도록 판별 값은 useSyncExternalStore 등으로 서버에서 false를 돌려준다.
+  const isHostRuntime = useIsHostRuntime();
+  return (
+    <StackflowRuntimeProvider adapter={isHostRuntime ? hostRuntimeAdapter : null}>
+      <Stack />
+    </StackflowRuntimeProvider>
+  );
 }
 ```
 
-`subscribeBackPress`는 구독 해제 함수를 반환해야 합니다.
+- Provider는 `stackflow()`가 만든 `<Stack>`을 감쌉니다. activity 컴포넌트 최상단의 `useStackNavigation()`까지 닿아야 하기 때문입니다.
+- `StackScreen`의 `runtimeAdapter` prop은 Provider adapter를 덮습니다(예: 특정 화면에서 `publishStackState`를 바꿀 때). 전환 방식은 Provider만 정합니다.
+- `subscribeBackPress`는 구독 해제 함수를 반환해야 합니다.
+- 한계: 브라우저 뒤로·앞으로는 `historySyncPlugin`이 옵션 없이 pop·push하므로, 화면은 즉시 바뀌지만 `transitionDuration` 동안 StackFlow 전환 상태가 idle이 아니어서 그 사이 누른 이동은 무시됩니다. `preventSwipeBack`과 host back guard도 브라우저 뒤로에는 적용되지 않습니다.
 
 ## 저수준 navigation lock
 
@@ -145,7 +166,7 @@ try {
 
 ## 개발 검증
 
-navigation lock, guarded action, swipe, screen lifecycle의 동작은 `tests/`가 소유합니다.
+navigation lock, guarded action, `popTo`, runtime별 전환 방식, swipe, screen lifecycle의 동작은 `tests/`가 소유합니다.
 
 ```bash
 npm run typecheck

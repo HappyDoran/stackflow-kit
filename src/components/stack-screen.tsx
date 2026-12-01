@@ -7,6 +7,7 @@ import { PARALLAX_OFFSET_RATIO, STACK_TRANSITION_DURATION_MS, STACK_TRANSITION_E
 import { getBackgroundPaper, useSpringSwipeBack } from '../hooks/use-spring-swipe-back.js';
 import { useStackNavigation } from '../hooks/use-stack-navigation.js';
 import type { StackflowRuntimeAdapter } from '../runtime/stackflow-runtime-adapter.js';
+import { useInstantTransition, useStackflowRuntimeAdapter } from '../runtime/stackflow-runtime-provider.js';
 import { useNavLockStore } from '../stores/nav-lock.state.js';
 
 export type StackScreenRenderContext = {
@@ -111,8 +112,12 @@ export function StackScreen({
   preventSwipeBack = false,
   renderContent = content => content,
   renderHeader,
-  runtimeAdapter,
+  runtimeAdapter: runtimeAdapterProp,
 }: StackScreenProps) {
+  // prop이 Provider 값을 덮는다. 전환 방식은 Provider만 정한다.
+  const providedAdapter = useStackflowRuntimeAdapter();
+  const runtimeAdapter = runtimeAdapterProp ?? providedAdapter ?? undefined;
+  const instant = useInstantTransition();
   const activity = useNullableActivity();
   const { pop: stackPop } = useActions();
   const { isTransitioning, pop } = useStackNavigation();
@@ -178,9 +183,10 @@ export function StackScreen({
     const $back = getBackgroundPaper(appScreenRef.current);
     if (!$back) return;
     backgroundPaperRef.current = $back;
-    $back.style.transition = paperTransition;
-    $back.style.transform = isExiting ? '' : backgroundOffsetTransform;
-  }, [isRoot, isExiting]);
+    // 즉시 전환은 아래 화면을 밀지 않는다(위 화면이 덮고, 드러날 때 움직임이 없어야 한다)
+    $back.style.transition = instant ? 'none' : paperTransition;
+    $back.style.transform = isExiting || instant ? '' : backgroundOffsetTransform;
+  }, [isRoot, isExiting, instant]);
   useLayoutEffect(
     () => () => {
       // exit 상태를 거치지 않고 내려가도 아래 화면이 밀린 채 남지 않게 한다.
@@ -223,7 +229,7 @@ export function StackScreen({
     paperRef,
     edgeRef,
     dimRef,
-    preventSwipeBack: preventSwipeBack || isRoot,
+    preventSwipeBack: preventSwipeBack || isRoot || instant,
     onSwipeStart: () => setSwiping(true),
     onSwipeEnd: ({ swiped }) => {
       // 손 뗀 프레임에 락 구독 화면 전체가 리렌더되지 않도록 silent 락을 쓴다(네비게이션 차단은 동일).
@@ -248,7 +254,7 @@ export function StackScreen({
       data-stackflow-component-name="AppScreen"
       data-stackflow-kit-exiting={isExiting || undefined}
     >
-      {!isRoot && (
+      {!isRoot && !instant && (
         <div
           ref={dimRef}
           className={joinClassNames('stackflow-kit-screen__dim', classNames?.dim)}
@@ -271,6 +277,7 @@ export function StackScreen({
         style={{
           ...paperStyle,
           backgroundColor,
+          transition: instant ? 'none' : paperTransition,
           transform: getTransform(),
         }}
       >
@@ -283,7 +290,7 @@ export function StackScreen({
         </div>
       </div>
 
-      {!isRoot && !preventSwipeBack && (
+      {!isRoot && !preventSwipeBack && !instant && (
         <div ref={edgeRef} className={joinClassNames('stackflow-kit-screen__edge', classNames?.edge)} style={edgeStyle} />
       )}
     </div>

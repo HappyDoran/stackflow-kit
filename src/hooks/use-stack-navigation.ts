@@ -2,6 +2,7 @@
 
 import { useActions, useStack } from '@stackflow/react';
 import type { StackActivityRegistry } from '../index.js';
+import { useInstantTransition } from '../runtime/stackflow-runtime-provider.js';
 import { useNavLockStore } from '../stores/nav-lock.state.js';
 
 /**
@@ -37,6 +38,12 @@ export type StackNavigation = {
   push: <Name extends ActivityName>(activityName: Name, ...args: NavigationArgs<Name>) => void;
   replace: <Name extends ActivityName>(activityName: Name, ...args: NavigationArgs<Name>) => void;
   replaceTab: <Name extends ActivityName>(activityName: Name, ...args: ParamsArgs<Name>) => void;
+  /**
+   * 스택 아래의 `activityName`까지 한 번에 닫습니다. 맨 위 화면만 pop 전환을 그립니다.
+   * 스택에 없으면(딥링크·새로고침으로 루트가 된 화면) `replaceTab(activityName, params)`으로 대체합니다.
+   * params는 이 대체 경로에만 쓰입니다. 스택에 있던 화면은 원래 params·상태 그대로 드러납니다.
+   */
+  popTo: <Name extends ActivityName>(activityName: Name, ...args: NavigationArgs<Name>) => void;
 };
 
 const getActiveActivities = (activities: ReturnType<typeof useStack>['activities']) =>
@@ -46,6 +53,10 @@ export function useStackNavigation(): StackNavigation {
   const flow = useActions();
   const stack = useStack();
   const isIdle = stack.globalTransitionState === 'idle';
+  const instant = useInstantTransition();
+  // 일반 브라우저는 링크처럼 전환 없이 바꾼다. CSS만 끄면 보이지 않는 전환 시간 동안 락이 남아 클릭을 삼키므로 action 자체를 바꾼다.
+  const resolveOptions = (options?: NavigationOptions): NavigationOptions | undefined =>
+    instant ? { ...options, animate: false } : options;
 
   // 버튼 disabled 등 UI 표시를 위해 락 상태를 구독합니다. silent 락은 표시하지 않습니다.
   const locked = useNavLockStore(state => state.locked && !state.silent);
@@ -76,14 +87,14 @@ export function useStackNavigation(): StackNavigation {
   const push = <Name extends ActivityName>(activityName: Name, ...args: NavigationArgs<Name>) => {
     if (!canNavigate()) return;
     const params = (args[0] ?? {}) as unknown as Record<string, unknown>;
-    const options = args[1];
+    const options = resolveOptions(args[1]);
     runLocked(options, () => flow.push(activityName, params, options));
   };
 
   const replace = <Name extends ActivityName>(activityName: Name, ...args: NavigationArgs<Name>) => {
     if (!canNavigate()) return;
     const params = (args[0] ?? {}) as unknown as Record<string, unknown>;
-    const options = args[1];
+    const options = resolveOptions(args[1]);
     runLocked(options, () => flow.replace(activityName, params, options));
   };
 
@@ -107,9 +118,10 @@ export function useStackNavigation(): StackNavigation {
     requestAnimationFrame(() => useNavLockStore.getState().unlock(token));
   };
 
-  const pop = (options?: NavigationOptions) => {
+  const pop = (requested?: NavigationOptions) => {
     const depth = getActiveActivities(stack.activities).length;
     if (!canNavigate() || depth <= 1) return;
+    const options = resolveOptions(requested);
     runLocked(options, () => {
       if (options) {
         flow.pop(options);
@@ -119,9 +131,24 @@ export function useStackNavigation(): StackNavigation {
     });
   };
 
+  const popTo = <Name extends ActivityName>(activityName: Name, ...args: NavigationArgs<Name>) => {
+    const activities = getActiveActivities(stack.activities);
+    const index = activities.map(activity => activity.name).lastIndexOf(activityName);
+    if (index < 0) {
+      replaceTab(activityName, ...([args[0]] as ParamsArgs<Name>));
+      return;
+    }
+    const count = activities.length - 1 - index;
+    if (count === 0 || !canNavigate()) return;
+    const options = resolveOptions(args[1]);
+    // 한 번의 pop(count)라 맨 위 화면만 전환을 그린다
+    runLocked(options, () => flow.pop(count, options));
+  };
+
   return {
     isTransitioning: !isIdle || locked,
     pop,
+    popTo,
     push,
     replace,
     replaceTab,

@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { StackScreen, type StackflowRuntimeAdapter } from '@happydoran/stackflow-kit';
+import { StackScreen, StackflowRuntimeProvider, type StackflowRuntimeAdapter } from '@happydoran/stackflow-kit';
 import { navigationLock } from '@happydoran/stackflow-kit/navigation-lock';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -171,3 +171,122 @@ describe('StackScreen runtime adapter', () => {
   });
 });
 
+
+describe('StackScreen StackflowRuntimeProvider', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const paper = () => container.querySelector<HTMLElement>('.stackflow-kit-screen > .stackflow-kit-screen__paper')!;
+  const dim = () => container.querySelector('.stackflow-kit-screen__dim');
+  const edge = () => container.querySelector('.stackflow-kit-screen__edge');
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    navigationLock.release();
+    mockActivity = { isRoot: false, isTop: true, transitionState: 'enter-done' };
+    mockStack = {
+      globalTransitionState: 'idle',
+      activities: [
+        { name: 'HomeActivity', transitionState: 'enter-done' },
+        { name: 'DetailActivity', transitionState: 'enter-done' },
+      ],
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    navigationLock.release();
+  });
+
+  it('adapter null(일반 브라우저)이면 전환·dim·가장자리 스와이프 없이 그린다', () => {
+    act(() =>
+      root.render(
+        <StackflowRuntimeProvider adapter={null}>
+          <StackScreen />
+        </StackflowRuntimeProvider>
+      )
+    );
+
+    expect(paper().style.transition).toBe('none');
+    expect(dim()).toBeNull();
+    expect(edge()).toBeNull();
+  });
+
+  it('adapter null이면 history popstate로 나가는 화면도 전환 없이 바로 사라진다', () => {
+    const renderStack = () =>
+      root.render(
+        <StackflowRuntimeProvider adapter={null}>
+          <div data-stackflow-component-name="AppScreen">
+            <div className="stackflow-kit-screen__paper" data-testid="below" />
+          </div>
+          <StackScreen />
+        </StackflowRuntimeProvider>
+      );
+    act(renderStack);
+    const below = container.querySelector<HTMLElement>('[data-testid="below"]')!;
+    expect(below.style.transform).toBe('');
+
+    // historySyncPlugin이 popstate에서 옵션 없이 pop하면 StackFlow는 exit-active를 거친다
+    mockStack = { ...mockStack, globalTransitionState: 'loading' };
+    mockActivity = { ...mockActivity, transitionState: 'exit-active' };
+    act(renderStack);
+
+    expect(paper().style.transition).toBe('none');
+    expect(paper().style.transform).toBe('translate3d(100%, 0, 0)');
+    expect(below.style.transition).toBe('none');
+    expect(below.style.transform).toBe('');
+  });
+
+  it('Provider adapter가 있으면 앱식 전환을 쓰고 adapter를 runtime으로 쓴다', () => {
+    const adapter: StackflowRuntimeAdapter = { publishStackState: jest.fn() };
+    act(() =>
+      root.render(
+        <StackflowRuntimeProvider adapter={adapter}>
+          <StackScreen />
+        </StackflowRuntimeProvider>
+      )
+    );
+
+    expect(paper().style.transition).toContain('transform 350ms');
+    expect(dim()).not.toBeNull();
+    expect(edge()).not.toBeNull();
+    expect(adapter.publishStackState).toHaveBeenCalledWith({ canGoBack: true });
+  });
+
+  it('runtimeAdapter prop이 Provider adapter를 덮는다', () => {
+    const provided: StackflowRuntimeAdapter = { publishStackState: jest.fn() };
+    const override: StackflowRuntimeAdapter = { publishStackState: jest.fn() };
+    act(() =>
+      root.render(
+        <StackflowRuntimeProvider adapter={provided}>
+          <StackScreen runtimeAdapter={override} />
+        </StackflowRuntimeProvider>
+      )
+    );
+
+    expect(override.publishStackState).toHaveBeenCalledWith({ canGoBack: true });
+    expect(provided.publishStackState).not.toHaveBeenCalled();
+  });
+
+  it('adapter null이면 render context의 pop도 animate: false로 보낸다', () => {
+    let contextPop: () => void = () => {};
+    act(() =>
+      root.render(
+        <StackflowRuntimeProvider adapter={null}>
+          <StackScreen
+            renderHeader={({ pop }) => {
+              contextPop = pop;
+              return null;
+            }}
+          />
+        </StackflowRuntimeProvider>
+      )
+    );
+    act(() => contextPop());
+
+    expect(mockActions.pop).toHaveBeenCalledWith({ animate: false });
+  });
+});

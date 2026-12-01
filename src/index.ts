@@ -18,6 +18,10 @@ export {
   useStackNavigation,
 } from './hooks/use-stack-navigation.js';
 export {
+  StackflowRuntimeProvider,
+  type StackflowRuntimeProviderProps,
+} from './runtime/stackflow-runtime-provider.js';
+export {
   type StackflowRuntimeAdapter,
   type StackState,
 } from './runtime/stackflow-runtime-adapter.js';
