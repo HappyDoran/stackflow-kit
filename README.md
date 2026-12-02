@@ -2,6 +2,14 @@
 
 React 애플리케이션에서 StackFlow 네비게이션을 안전하게 조립하기 위한 runtime-agnostic 패키지입니다. 같은 프레임의 중복 action을 막는 navigation lock, 타입이 지정된 `push`/`replace`, swipe-back, 화면 lifecycle과 runtime adapter 계약을 제공합니다.
 
+![앱, 모바일 웹, 하단 탭 데모](./docs/demo.gif)
+
+- **앱 (WebView)**: push 두 번 → swipe-back을 덜 밀면 원위치 → 충분히 밀면 pop → push 두 번 → `popTo('Tab1Activity')`로 세 화면을 한 번에 닫기
+- **모바일 웹 · 같은 코드**: 왼쪽과 같은 조작을 동시에 합니다. `StackflowRuntimeProvider adapter={null}`이면 링크처럼 즉시 바뀌고 가장자리를 밀어도 화면이 따라오지 않습니다.
+- **앱 · 하단 탭**: 탭은 `replaceTab`으로 전환 없이 바뀌고, 탭 위로 push한 화면은 탭바를 덮은 채 swipe-back·뒤로 버튼으로 돌아옵니다.
+
+소스는 [`examples/demo`](./examples/demo)에 있습니다.
+
 현재 `0.x` 단계이며 npm 최초 공개 배포 전입니다. 공개 API의 호환성 정책은 아래 “버전 정책”을 따릅니다.
 
 ## 설치
@@ -172,6 +180,14 @@ navigation lock, guarded action, `popTo`, runtime별 전환 방식, swipe, scree
 npm run typecheck
 npm test                 # 동작 테스트 (jsdom)
 npm run verify:package   # tarball을 Next.js와 Vite fixture에 설치해 배포 산출물 검증
+```
+
+README의 데모 GIF는 `examples/demo`에서 다시 녹화합니다. 로컬 Chrome과 ffmpeg가 필요합니다.
+
+```bash
+cd examples/demo && npm install
+npm run dev              # 다른 터미널에서
+npm run record           # docs/demo.gif 갱신
 ```
 
 MIT License로 배포합니다. 공개 source repository와 npm scope 권한이 준비되기 전에는 패키지를 배포하지 않습니다.
