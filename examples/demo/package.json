@@ -1,0 +1,15 @@
+{
+  "name": "stackflow-kit-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "record": "node record.mjs"
+  },
+  "devDependencies": {
+    "@stackflow/plugin-renderer-basic": "1.1.13",
+    "@vitejs/plugin-react": "4.6.0",
+    "playwright": "1.65.2",
+    "vite": "5.4.19"
+  }
+}
